@@ -1,0 +1,520 @@
+import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
+import { useEffect, useState } from 'react';
+import { Alert, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import QRCode from 'react-native-qrcode-svg';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { RTCView } from 'react-native-webrtc';
+import { useHostRTC } from '../../hooks/useHostRTC';
+import { useWebRTC } from '../../hooks/useWebRTC';
+import { getLocalIPAddress } from '../../utils/NetworkUtils';
+
+export default function HostScreen() {
+    const router = useRouter();
+    const [roomId, setRoomId] = useState('');
+    const [hostIp, setHostIp] = useState<string | null>(null);
+    const [hostPort] = useState(8080);
+    const [showQr, setShowQr] = useState(false);
+    const [activeSourceId, setActiveSourceId] = useState<string>('local');
+    const [isRecording, setIsRecording] = useState(false);
+    const [isStreaming, setIsStreaming] = useState(false);
+    const [serverError, setServerError] = useState<string | null>(null);
+
+    // Host Logic
+    const { remoteStreams, startSignalingServer, cleanup } = useHostRTC();
+    const { localStream, startLocalStream } = useWebRTC();
+
+    useEffect(() => {
+        initializeHost();
+
+        return () => {
+            // Cleanup on unmount
+            cleanup();
+        };
+    }, []);
+
+    const initializeHost = async () => {
+        try {
+            // Generate a random Room ID
+            const id = 'STREME-' + Math.floor(1000 + Math.random() * 9000);
+            setRoomId(id);
+
+            // Get local IP address
+            const ip = await getLocalIPAddress();
+            if (!ip) {
+                setServerError('Could not get IP address. Make sure you are connected to WiFi.');
+                Alert.alert(
+                    'Network Error',
+                    'Could not get your device IP address. Please connect to WiFi and try again.'
+                );
+                return;
+            }
+            setHostIp(ip);
+            console.log('[Host] Local IP:', ip);
+
+            // Start signaling server
+            await startSignalingServer(ip, hostPort);
+            console.log('[Host] Server started successfully');
+
+            // Start Host Camera
+            startLocalStream(true);
+        } catch (error) {
+            console.error('[Host] Initialization error:', error);
+            setServerError('Failed to start server: ' + (error as Error).message);
+            Alert.alert(
+                'Server Error',
+                'Failed to start signaling server. Please try again.'
+            );
+        }
+    };
+
+    const handleSourceSelect = (id: string) => {
+        setActiveSourceId(id);
+    };
+
+    const handleRecord = () => {
+        const newState = !isRecording;
+        setIsRecording(newState);
+        console.log('Recording:', newState ? 'Started' : 'Stopped');
+        Alert.alert(
+            newState ? 'Recording Started' : 'Recording Stopped',
+            newState ? 'Local recording has started' : 'Recording saved to device'
+        );
+        // TODO: Implement actual recording logic using react-native-fs or MediaRecorder API
+    };
+
+    const handleStream = () => {
+        const newState = !isStreaming;
+        setIsStreaming(newState);
+        console.log('Streaming:', newState ? 'Started' : 'Stopped');
+        Alert.alert(
+            newState ? 'Streaming Started' : 'Streaming Stopped',
+            newState ? 'RTMP stream is live' : 'Stream ended'
+        );
+        // TODO: Implement RTMP streaming using react-native-rtmp-publisher or similar
+    };
+
+    // Helper to get active stream URL
+    const getActiveStreamURL = () => {
+        if (activeSourceId === 'local' && localStream) {
+            return localStream.toURL();
+        }
+        const remote = remoteStreams.get(activeSourceId);
+        if (remote) {
+            return remote.toURL();
+        }
+        return null;
+    };
+
+    return (
+        <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
+            <View style={styles.header}>
+                <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+                    <Text style={styles.backText}>Exit</Text>
+                </TouchableOpacity>
+                <View>
+                    <Text style={styles.headerTitle}>Live Studio</Text>
+                    <Text style={styles.subTitle}>ID: {roomId}</Text>
+                </View>
+                <View style={styles.liveIndicator}>
+                    <View style={styles.dot} />
+                    <Text style={styles.liveText}>LIVE</Text>
+                </View>
+            </View>
+
+            {/* Main Program View */}
+            <View style={styles.programView}>
+                {getActiveStreamURL() ? (
+                    <RTCView
+                        streamURL={getActiveStreamURL()!}
+                        style={styles.mainVideo}
+                        objectFit="cover"
+                        mirror={activeSourceId === 'local'}
+                    />
+                ) : (
+                    <View style={styles.placeholderVideo}>
+                        <Text style={styles.placeholderText}>Main Program Output</Text>
+                        <Text style={styles.subText}>Select a source below</Text>
+                    </View>
+                )}
+            </View>
+
+            {/* Connection / Add Device */}
+            <View style={styles.controlsBar}>
+                <Text style={styles.sectionTitle}>Sources ({remoteStreams.size + 1})</Text>
+                <TouchableOpacity style={styles.addDeviceBtn} onPress={() => setShowQr(true)}>
+                    <Text style={styles.addDeviceText}>+ Add Device</Text>
+                </TouchableOpacity>
+            </View>
+
+            {/* Sources ScrollView */}
+            <ScrollView horizontal style={styles.sourcesScroll} contentContainerStyle={styles.sourcesContainer}>
+                {/* Local Camera Preview */}
+                <TouchableOpacity
+                    style={[styles.sourceCard, activeSourceId === 'local' && styles.activeSource]}
+                    onPress={() => handleSourceSelect('local')}
+                >
+                    <View style={styles.sourcePreview}>
+                        {localStream ? (
+                            <RTCView
+                                streamURL={localStream.toURL()}
+                                style={styles.previewVideo}
+                                objectFit="cover"
+                                mirror={true}
+                                zOrder={1}
+                            />
+                        ) : (
+                            <Text style={styles.sourceLabel}>Loading...</Text>
+                        )}
+                        <Text style={styles.sourceLabel}>CAM A (Me)</Text>
+                    </View>
+                </TouchableOpacity>
+
+                {/* Remote Streams */}
+                {Array.from(remoteStreams.entries()).map(([id, stream]) => (
+                    <TouchableOpacity
+                        key={id}
+                        style={[styles.sourceCard, activeSourceId === id && styles.activeSource]}
+                        onPress={() => handleSourceSelect(id)}
+                    >
+                        <View style={styles.sourcePreview}>
+                            <RTCView
+                                streamURL={stream.toURL()}
+                                style={styles.previewVideo}
+                                objectFit="cover"
+                                zOrder={1}
+                            />
+                            <Text style={styles.sourceLabel}>{id}</Text>
+                        </View>
+                    </TouchableOpacity>
+                ))}
+
+                {/* Add Placeholder */}
+                <TouchableOpacity style={styles.sourceCardDisabled} onPress={() => setShowQr(true)}>
+                    <Text style={styles.disabledText}>+ Connect</Text>
+                </TouchableOpacity>
+            </ScrollView>
+
+            {/* Broadcast Controls */}
+            <View style={styles.bottomBar}>
+                <View style={styles.controlGroup}>
+                    <TouchableOpacity
+                        style={[styles.recordBtn, isRecording && styles.recordBtnActive]}
+                        onPress={handleRecord}
+                    >
+                        <Ionicons
+                            name={isRecording ? 'stop-circle' : 'radio-button-on'}
+                            size={32}
+                            color={isRecording ? '#ff3b30' : '#fff'}
+                        />
+                    </TouchableOpacity>
+                    <Text style={styles.actionLabel}>{isRecording ? 'STOP REC' : 'RECORD'}</Text>
+                </View>
+
+                <View style={styles.controlGroup}>
+                    <TouchableOpacity
+                        style={[styles.recordBtn, isStreaming && styles.streamBtnActive]}
+                        onPress={handleStream}
+                    >
+                        <Ionicons
+                            name={isStreaming ? 'stop-circle' : 'radio'}
+                            size={32}
+                            color={isStreaming ? '#34c759' : '#fff'}
+                        />
+                    </TouchableOpacity>
+                    <Text style={styles.actionLabel}>{isStreaming ? 'STOP STREAM' : 'GO LIVE'}</Text>
+                </View>
+            </View>
+
+            {/* QR Code Modal for Connecting Devices */}
+            <Modal visible={showQr} transparent animationType="slide">
+                <View style={styles.modalContainer}>
+                    <View style={styles.modalContent}>
+                        <Text style={styles.modalTitle}>Connect Device</Text>
+                        <Text style={styles.modalDesc}>Scan this code with another device to join.</Text>
+
+                        <View style={styles.qrContainer}>
+                            {roomId && hostIp ? (
+                                <QRCode
+                                    value={JSON.stringify({
+                                        type: 'join',
+                                        roomId,
+                                        ip: hostIp,
+                                        port: hostPort
+                                    })}
+                                    size={200}
+                                    backgroundColor="white"
+                                    color="black"
+                                />
+                            ) : (
+                                <View style={{ width: 200, height: 200, justifyContent: 'center', alignItems: 'center', backgroundColor: '#f0f0f0' }}>
+                                    <Text style={{ color: '#666' }}>
+                                        {serverError || 'Generating QR Code...'}
+                                    </Text>
+                                </View>
+                            )}
+                        </View>
+
+                        <Text style={styles.roomCodeDisplay}>{roomId}</Text>
+                        {hostIp && (
+                            <Text style={styles.ipDisplay}>{hostIp}:{hostPort}</Text>
+                        )}
+
+                        <TouchableOpacity style={styles.closeBtn} onPress={() => setShowQr(false)}>
+                            <Text style={styles.closeBtnText}>Close</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </Modal>
+        </SafeAreaView>
+    );
+}
+
+const styles = StyleSheet.create({
+    container: {
+        flex: 1,
+        backgroundColor: '#000',
+    },
+    header: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        padding: 16,
+        backgroundColor: '#111',
+    },
+    backButton: {
+        padding: 8,
+    },
+    backText: {
+        color: '#f44',
+        fontWeight: 'bold',
+    },
+    headerTitle: {
+        color: '#fff',
+        fontSize: 18,
+        fontWeight: 'bold',
+        textAlign: 'center',
+    },
+    subTitle: {
+        color: '#666',
+        fontSize: 12,
+        textAlign: 'center',
+    },
+    liveIndicator: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: '#333',
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: 4,
+    },
+    dot: {
+        width: 8,
+        height: 8,
+        borderRadius: 4,
+        backgroundColor: '#f00',
+        marginRight: 6,
+    },
+    liveText: {
+        color: '#f00',
+        fontSize: 12,
+        fontWeight: 'bold',
+    },
+    programView: {
+        width: '100%',
+        aspectRatio: 16 / 9,
+        backgroundColor: '#222',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    mainVideo: {
+        width: '100%',
+        height: '100%',
+    },
+    placeholderVideo: {
+        alignItems: 'center',
+    },
+    placeholderText: {
+        color: '#666',
+        fontSize: 16,
+        fontWeight: 'bold',
+    },
+    subText: {
+        color: '#444',
+        fontSize: 12,
+    },
+    controlsBar: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        padding: 16,
+    },
+    sectionTitle: {
+        color: '#fff',
+        fontSize: 16,
+        fontWeight: 'bold',
+    },
+    addDeviceBtn: {
+        backgroundColor: '#333',
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: '#555',
+    },
+    addDeviceText: {
+        color: '#fff',
+        fontSize: 12,
+    },
+    sourcesScroll: {
+        flexGrow: 0,
+        height: 140,
+    },
+    sourcesContainer: {
+        paddingHorizontal: 16,
+        gap: 12,
+    },
+    sourceCard: {
+        width: 100,
+        height: 120,
+        backgroundColor: '#222',
+        borderRadius: 8,
+        overflow: 'hidden',
+        borderWidth: 2,
+        borderColor: '#444',
+    },
+    activeSource: {
+        borderColor: '#f00',
+    },
+    sourcePreview: {
+        flex: 1,
+        backgroundColor: '#1a1a1a',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    previewVideo: {
+        width: '100%',
+        height: '100%',
+        position: 'absolute',
+    },
+    sourceLabel: {
+        color: '#fff',
+        fontSize: 10,
+        position: 'absolute',
+        top: 4,
+        left: 4,
+        backgroundColor: 'rgba(0,0,0,0.5)',
+        padding: 2,
+        borderRadius: 2,
+        zIndex: 2,
+    },
+    sourceCardDisabled: {
+        width: 100,
+        height: 120,
+        backgroundColor: '#111',
+        borderRadius: 8,
+        justifyContent: 'center',
+        alignItems: 'center',
+        borderWidth: 1,
+        borderColor: '#333',
+        borderStyle: 'dashed',
+    },
+    disabledText: {
+        color: '#444',
+        fontSize: 10,
+        textAlign: 'center',
+    },
+    bottomBar: {
+        flexDirection: 'row',
+        justifyContent: 'space-around',
+        alignItems: 'flex-start',
+        padding: 20,
+        backgroundColor: '#111',
+        marginTop: 'auto',
+    },
+    controlGroup: {
+        alignItems: 'center',
+    },
+    recordBtn: {
+        width: 64,
+        height: 64,
+        borderRadius: 32,
+        borderWidth: 3,
+        borderColor: '#555',
+        backgroundColor: '#222',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    recordBtnActive: {
+        borderColor: '#ff3b30',
+        backgroundColor: 'rgba(255, 59, 48, 0.2)',
+    },
+    streamBtnActive: {
+        borderColor: '#34c759',
+        backgroundColor: 'rgba(52, 199, 89, 0.2)',
+    },
+    recordIcon: {
+        width: 48,
+        height: 48,
+        borderRadius: 24,
+        backgroundColor: '#f00',
+    },
+    actionLabel: {
+        color: '#fff',
+        fontSize: 11,
+        marginTop: 8,
+        fontWeight: '600',
+    },
+    modalContainer: {
+        flex: 1,
+        backgroundColor: 'rgba(0,0,0,0.8)',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    modalContent: {
+        width: '80%',
+        backgroundColor: '#222',
+        borderRadius: 16,
+        padding: 24,
+        alignItems: 'center',
+    },
+    modalTitle: {
+        color: '#fff',
+        fontSize: 20,
+        fontWeight: 'bold',
+        marginBottom: 8,
+    },
+    modalDesc: {
+        color: '#aaa',
+        textAlign: 'center',
+        marginBottom: 24,
+    },
+    qrContainer: {
+        padding: 16,
+        backgroundColor: '#fff',
+        borderRadius: 8,
+    },
+    roomCodeDisplay: {
+        color: '#fff',
+        fontSize: 24,
+        fontWeight: 'bold',
+        marginTop: 20,
+        letterSpacing: 2,
+    },
+    ipDisplay: {
+        color: '#aaa',
+        fontSize: 14,
+        marginTop: 8,
+    },
+    closeBtn: {
+        marginTop: 30,
+        paddingVertical: 12,
+        paddingHorizontal: 30,
+        backgroundColor: '#333',
+        borderRadius: 20,
+    },
+    closeBtnText: {
+        color: '#fff',
+        fontWeight: 'bold',
+    }
+});
